@@ -313,7 +313,8 @@ class BatchStickerService {
                         options.removeBg || false,
                         options.lqPercent || 0,
                         options.speedMultiplier || 1.0,
-                        options.maxDuration || 30
+                        options.maxDuration || 6,
+                        options.autoFit || false
                     )
                 } else {
                     stickerBuffer = await mediaService.toMemeSticker(

@@ -783,7 +783,23 @@ export class MediaService {
         }
     }
 
-    async toAnimatedMemeSticker(bufferVideo, topText = '', bottomText = '', noCrop = false, removeBg = false, lqPercent = 0, speedMultiplier = 1.0, maxDuration = 30) {
+    async getMediaDuration(filePath, ffmpegBin = getFfmpegPath()) {
+        try {
+            await execPromise(`${ffmpegBin} -i "${filePath}"`)
+        } catch (err) {
+            const stderr = err.stderr || ''
+            const match = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/)
+            if (match) {
+                const hours = parseFloat(match[1])
+                const minutes = parseFloat(match[2])
+                const seconds = parseFloat(match[3])
+                return hours * 3600 + minutes * 60 + seconds
+            }
+        }
+        return 5
+    }
+
+    async toAnimatedMemeSticker(bufferVideo, topText = '', bottomText = '', noCrop = false, removeBg = false, lqPercent = 0, speedMultiplier = 1.0, maxDuration = 6, autoFit = false) {
         const tmpDir = path.resolve('./storage/media/tmp')
         if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true })
 
@@ -807,84 +823,89 @@ export class MediaService {
         const ffmpegBin = getFfmpegPath()
 
         try {
-            const cleanTop = topText.trim().toUpperCase()
-            const cleanBottom = bottomText.trim().toUpperCase()
-
-            const topData = this.#processTextAdaptive(cleanTop, false)
-            const bottomData = this.#processTextAdaptive(cleanBottom, true)
-
-            const emojiMap = await prepareEmojiMap(cleanTop + ' ' + cleanBottom)
-            let svgContent = ''
-
-            topData.lines.forEach((line, i) => {
-                const y = topData.startY + (i * topData.lineSpacing)
-                svgContent += this.#renderLine(line, y, topData.fontSize, {
-                    x: 256,
-                    textAnchor: 'middle',
-                    fontFamily: "Impact, 'Arial Narrow', sans-serif",
-                    fontWeight: 'bold',
-                    fill: 'white',
-                    stroke: 'black',
-                    strokeWidth: topData.fontSize > 45 ? '5' : (topData.fontSize > 28 ? '3.5' : '2.5'),
-                    emojiMap,
-                    letterSpacing: '0px'
-                })
-            })
-
-            bottomData.lines.forEach((line, i) => {
-                const y = bottomData.startY + (i * bottomData.lineSpacing)
-                svgContent += this.#renderLine(line, y, bottomData.fontSize, {
-                    x: 256,
-                    textAnchor: 'middle',
-                    fontFamily: "Impact, 'Arial Narrow', sans-serif",
-                    fontWeight: 'bold',
-                    fill: 'white',
-                    stroke: 'black',
-                    strokeWidth: bottomData.fontSize > 45 ? '5' : (bottomData.fontSize > 28 ? '3.5' : '2.5'),
-                    emojiMap,
-                    letterSpacing: '0px'
-                })
-            })
-
-            const svg = Buffer.from(`<svg width="512" height="512" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-                ${this.#getSvgFontStyle()}
-                ${svgContent}
-            </svg>`)
-
-            const overlayPng = await sharp({
-                create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } }
-            })
-                .composite([{ input: svg, top: 0, left: 0 }])
-                .png()
-                .toBuffer()
-
             fs.writeFileSync(inputPath, finalBufferVideo)
-            fs.writeFileSync(overlayPath, overlayPng)
 
-            // Dynamic FPS & Quality to ensure resulting WebP is ultra-smooth and strictly under 1MB WhatsApp limit
-            let targetFps = 20
-            let baseQv = 15
-            if (maxDuration > 30) {
-                targetFps = 12
-                baseQv = 30
-            } else if (maxDuration > 10) {
-                targetFps = 15
-                baseQv = 20
+            // 1. WhatsApp Mobile Duration Enforcement (Strictly <= 6.0s)
+            const rawDuration = await this.getMediaDuration(inputPath, ffmpegBin)
+            const MOBILE_MAX_DURATION = 6.0
+            let effectiveSpeed = speedMultiplier && speedMultiplier > 0 ? speedMultiplier : 1.0
+            let effectiveDuration = Math.min(MOBILE_MAX_DURATION, Math.max(1.0, Number(maxDuration) || MOBILE_MAX_DURATION))
+
+            if (autoFit && rawDuration > MOBILE_MAX_DURATION) {
+                effectiveSpeed = Math.min(10.0, (rawDuration / MOBILE_MAX_DURATION) * effectiveSpeed)
+                effectiveDuration = MOBILE_MAX_DURATION
+                logger.info(`⚡ [StickerAutoFit] Sped up ${rawDuration.toFixed(1)}s video by ${effectiveSpeed.toFixed(2)}x to fit mobile limit (6.0s)`)
             }
 
-            // Dynamic argument loader untuk FFmpeg input
+            // 2. Text Overlay (Only synthesize and composite if text is provided)
+            const cleanTop = topText.trim().toUpperCase()
+            const cleanBottom = bottomText.trim().toUpperCase()
+            const hasText = Boolean(cleanTop || cleanBottom)
+
+            if (hasText) {
+                const topData = this.#processTextAdaptive(cleanTop, false)
+                const bottomData = this.#processTextAdaptive(cleanBottom, true)
+
+                const emojiMap = await prepareEmojiMap(cleanTop + ' ' + cleanBottom)
+                let svgContent = ''
+
+                topData.lines.forEach((line, i) => {
+                    const y = topData.startY + (i * topData.lineSpacing)
+                    svgContent += this.#renderLine(line, y, topData.fontSize, {
+                        x: 256,
+                        textAnchor: 'middle',
+                        fontFamily: "Impact, 'Arial Narrow', sans-serif",
+                        fontWeight: 'bold',
+                        fill: 'white',
+                        stroke: 'black',
+                        strokeWidth: topData.fontSize > 45 ? '5' : (topData.fontSize > 28 ? '3.5' : '2.5'),
+                        emojiMap,
+                        letterSpacing: '0px'
+                    })
+                })
+
+                bottomData.lines.forEach((line, i) => {
+                    const y = bottomData.startY + (i * bottomData.lineSpacing)
+                    svgContent += this.#renderLine(line, y, bottomData.fontSize, {
+                        x: 256,
+                        textAnchor: 'middle',
+                        fontFamily: "Impact, 'Arial Narrow', sans-serif",
+                        fontWeight: 'bold',
+                        fill: 'white',
+                        stroke: 'black',
+                        strokeWidth: bottomData.fontSize > 45 ? '5' : (bottomData.fontSize > 28 ? '3.5' : '2.5'),
+                        emojiMap,
+                        letterSpacing: '0px'
+                    })
+                })
+
+                const svg = Buffer.from(`<svg width="512" height="512" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+                    ${this.#getSvgFontStyle()}
+                    ${svgContent}
+                </svg>`)
+
+                const overlayPng = await sharp({
+                    create: { width: 512, height: 512, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } }
+                })
+                    .composite([{ input: svg, top: 0, left: 0 }])
+                    .png()
+                    .toBuffer()
+
+                fs.writeFileSync(overlayPath, overlayPng)
+            }
+
             let ffmpegInputArgs = `-i "${inputPath}"`
 
             if (removeBg) {
-                logger.info(`🔥 [Siksa CPU] Memulai proses pemecahan frame video/gif (max ${maxDuration}s, fps ${targetFps})...`)
+                logger.info(`🔥 [Siksa CPU] Memulai proses pemecahan frame video/gif (max ${effectiveDuration}s)...`)
                 fs.mkdirSync(framesInDir, { recursive: true })
                 fs.mkdirSync(framesOutDir, { recursive: true })
 
-                // Pecah video asal menjadi sequence gambar PNG stabil di rate target FPS (dengan speed up filter & limit durasi)
-                const speedFrameFilter = (speedMultiplier && speedMultiplier > 0 && speedMultiplier !== 1)
-                    ? `setpts=${(1 / speedMultiplier).toFixed(4)}*PTS,`
+                const speedFrameFilter = (effectiveSpeed && effectiveSpeed > 0 && effectiveSpeed !== 1)
+                    ? `setpts=${(1 / effectiveSpeed).toFixed(4)}*PTS,`
                     : ''
-                await execPromise(`${ffmpegBin} -i "${inputPath}" -t ${maxDuration} -vf "${speedFrameFilter}fps=${targetFps}" "${path.join(framesInDir, '%04d.png')}"`)
+                const rmbgFps = 12
+                await execPromise(`${ffmpegBin} -i "${inputPath}" -t ${effectiveDuration} -vf "${speedFrameFilter}fps=${rmbgFps}" "${path.join(framesInDir, '%04d.png')}"`)
 
                 logger.info('🔥 [Siksa CPU] Menembak modul "rembg p" untuk memproses massal seluruh frame...')
                 try {
@@ -898,34 +919,27 @@ export class MediaService {
                         const axios = (await import('axios')).default
 
                         const files = fs.readdirSync(framesInDir).filter(f => f.endsWith('.png')).sort()
-                        
-                        // Process in parallel with concurrency limit (e.g. 5 concurrent requests)
                         const concurrencyLimit = 5
                         for (let i = 0; i < files.length; i += concurrencyLimit) {
                             const chunk = files.slice(i, i + concurrencyLimit)
                             await Promise.all(chunk.map(async (file) => {
                                 const localFrameIn = path.join(framesInDir, file)
                                 const localFrameOut = path.join(framesOutDir, file)
-                                
                                 const frameBuf = fs.readFileSync(localFrameIn)
                                 const blob = new Blob([frameBuf], { type: 'image/png' })
-                                
                                 const result = await app.predict('/inference', [
                                     blob,
                                     'u2net',
                                     0,
                                     0
                                 ])
-                                
                                 const outImage = result.data[0]
                                 if (!outImage || !outImage.url) {
                                     throw new Error(`Gagal memproses frame ${file}`)
                                 }
-                                
                                 const response = await axios.get(outImage.url, { responseType: 'arraybuffer' })
                                 fs.writeFileSync(localFrameOut, Buffer.from(response.data))
                             }))
-                            logger.info(`Processed frames ${i + 1} to ${Math.min(i + concurrencyLimit, files.length)} remotely...`)
                         }
                     } catch (remoteErr) {
                         logger.error(remoteErr, '❌ [Rembg Animated Remote Error]')
@@ -933,47 +947,86 @@ export class MediaService {
                     }
                 }
 
-                // Alihkan target input FFmpeg dari file video mentah ke folder sequence gambar transparan
-                ffmpegInputArgs = `-framerate ${targetFps} -i "${path.join(framesOutDir, '%04d.png')}"`
+                ffmpegInputArgs = `-framerate 12 -i "${path.join(framesOutDir, '%04d.png')}"`
             }
 
-            const speedFilter = (speedMultiplier && speedMultiplier > 0 && speedMultiplier !== 1 && !removeBg)
-                ? `setpts=${(1 / speedMultiplier).toFixed(4)}*PTS,`
-                : ''
+            // 3. Multi-Pass Adaptive Compression Engine
+            // Strictly target <= 850 KB (well under the 1,000,000 bytes WhatsApp Mobile ceiling)
+            const MAX_MOBILE_BYTES = 850 * 1024
+            const compressionProfiles = [
+                { fps: 16, quality: 45, desc: 'P1-HighFluidity' },
+                { fps: 14, quality: 32, desc: 'P2-Balanced' },
+                { fps: 12, quality: 22, desc: 'P3-Compact' },
+                { fps: 10, quality: 15, desc: 'P4-Aggressive' },
+                { fps: 10, quality: 10, scale: 448, desc: 'P5-UltraMobile' }
+            ]
 
-            const videoFilter = noCrop
-                ? `${speedFilter}scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=@0x00000000,fps=${targetFps},format=rgba`
-                : `${speedFilter}scale=512:512:force_original_aspect_ratio=increase,crop=512:512,fps=${targetFps},format=rgba`
-
-            // LQ mode: inject additional pixel-scale degradation into video filter
             let lqFilter = ''
+            const qScale = lqPercent > 0 ? (100 - Math.min(90, Math.max(10, lqPercent))) / 100 : 1.0
             if (lqPercent > 0) {
                 const pct = Math.min(100, Math.max(1, lqPercent))
                 const scaleDown = Math.max(32, Math.round(512 * (1 - (pct / 100) * 0.9375)))
                 lqFilter = `,scale=${scaleDown}:${scaleDown}:flags=neighbor,scale=512:512:flags=neighbor`
             }
-            const lqQv = lqPercent > 0 ? Math.round(baseQv + (80 * (lqPercent / 100))) : baseQv
 
-            await execPromise(`${ffmpegBin} ${ffmpegInputArgs} -i "${overlayPath}" -filter_complex "[0:v]${videoFilter}${lqFilter}[bg]; [bg][1:v]overlay=0:0" -vcodec libwebp -lossless 0 -compression_level 6 -q:v ${lqQv} -loop 0 -preset default -an -vsync 0 -t ${maxDuration} "${outputPath}"`)
+            let finalWebpBuffer = null
 
-            let finalWebpBuffer = fs.readFileSync(outputPath)
+            for (let i = 0; i < compressionProfiles.length; i++) {
+                const prof = compressionProfiles[i]
+                const targetFps = removeBg ? 12 : prof.fps
+                const targetQuality = Math.max(5, Math.round(prof.quality * qScale))
+                const targetScale = prof.scale || 512
 
-            // Dynamic Auto-Compression if WebP size > 980KB (WhatsApp animated sticker limit is ~1MB)
-            if (finalWebpBuffer.length > 980 * 1024) {
-                const compressedPath = path.join(tmpDir, `${id}_compressed.webp`)
-                const reducedFps = Math.max(8, Math.round(targetFps * 0.75))
-                const reducedQv = Math.min(65, lqQv + 20)
-                const retryVideoFilter = noCrop
-                    ? `${speedFilter}scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=@0x00000000,fps=${reducedFps},format=rgba`
-                    : `${speedFilter}scale=512:512:force_original_aspect_ratio=increase,crop=512:512,fps=${reducedFps},format=rgba`
-                try {
-                    await execPromise(`${ffmpegBin} ${ffmpegInputArgs} -i "${overlayPath}" -filter_complex "[0:v]${retryVideoFilter}${lqFilter}[bg]; [bg][1:v]overlay=0:0" -vcodec libwebp -lossless 0 -compression_level 6 -q:v ${reducedQv} -loop 0 -preset default -an -vsync 0 -t ${maxDuration} "${compressedPath}"`)
-                    if (fs.existsSync(compressedPath) && fs.statSync(compressedPath).size > 0) {
-                        finalWebpBuffer = fs.readFileSync(compressedPath)
-                    }
-                } catch (_) {} finally {
-                    if (fs.existsSync(compressedPath)) fs.unlinkSync(compressedPath)
+                const speedFilter = (effectiveSpeed && effectiveSpeed > 0 && effectiveSpeed !== 1 && !removeBg)
+                    ? `setpts=${(1 / effectiveSpeed).toFixed(4)}*PTS,`
+                    : ''
+
+                let scaleAndPad = ''
+                if (noCrop) {
+                    scaleAndPad = `scale=${targetScale}:${targetScale}:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000`
+                } else if (targetScale !== 512) {
+                    scaleAndPad = `scale=${targetScale}:${targetScale}:force_original_aspect_ratio=increase,crop=${targetScale}:${targetScale},pad=512:512:(512-${targetScale})/2:(512-${targetScale})/2:color=0x00000000`
+                } else {
+                    scaleAndPad = `scale=512:512:force_original_aspect_ratio=increase,crop=512:512`
                 }
+
+                const videoFilter = `${speedFilter}${scaleAndPad},fps=${targetFps},format=rgba`
+
+                let filterArg = ''
+                let currentInputArgs = ''
+                if (hasText) {
+                    filterArg = `-filter_complex "[0:v]${videoFilter}${lqFilter}[bg]; [bg][1:v]overlay=0:0"`
+                    currentInputArgs = `${ffmpegInputArgs} -i "${overlayPath}"`
+                } else {
+                    filterArg = `-filter_complex "[0:v]${videoFilter}${lqFilter}"`
+                    currentInputArgs = ffmpegInputArgs
+                }
+
+                const passOutputPath = path.join(tmpDir, `${id}_out_p${i}.webp`)
+                try {
+                    const encodeCmd = `${ffmpegBin} ${currentInputArgs} ${filterArg} -vcodec libwebp -lossless 0 -compression_level 6 -q:v ${targetQuality} -loop 0 -preset default -an -vsync 0 -t ${effectiveDuration} "${passOutputPath}" -y`
+                    await execPromise(encodeCmd)
+
+                    if (fs.existsSync(passOutputPath)) {
+                        const passSize = fs.statSync(passOutputPath).size
+                        logger.info(`[StickerOptimizer] ${prof.desc} (fps: ${targetFps}, q: ${targetQuality}, scale: ${targetScale}) -> ${(passSize / 1024).toFixed(1)} KB (target <= 850 KB)`)
+
+                        if (passSize <= MAX_MOBILE_BYTES || i === compressionProfiles.length - 1) {
+                            finalWebpBuffer = fs.readFileSync(passOutputPath)
+                            break
+                        }
+                    }
+                } catch (passErr) {
+                    logger.warn(`[StickerOptimizer] Pass ${i} warning: ${passErr.message}`)
+                } finally {
+                    if (fs.existsSync(passOutputPath)) {
+                        try { fs.unlinkSync(passOutputPath) } catch (_) {}
+                    }
+                }
+            }
+
+            if (!finalWebpBuffer) {
+                throw new Error('Gagal menghasilkan buffer animasi WebP.')
             }
 
             return await addExif(finalWebpBuffer)

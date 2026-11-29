@@ -10,8 +10,8 @@ export default {
     name: 'sticker',
     aliases: ['s', 'stiker'],
     category: 'media',
-    description: 'Convert media to sticker (Original Ratio: --1 | Remove BG: --rmbg | Speed: --s2x | Max Duration: --max [sec] | Low Quality: --lq [1-100] | Batch: --batch | Sound: --sound / --suara)',
-    usage: '.sticker [--1] [--rmbg] [--s2x] [--max] [--lq 80] [--batch] [--sound] Teks Atas | Teks Bawah',
+    description: 'Convert media to sticker (Original Ratio: --1 | Remove BG: --rmbg | Speed: --s2x | Auto-Fit: --fit | Max Duration: --max [1-6s] | Low Quality: --lq [1-100] | Batch: --batch | Sound: --sound / --suara)',
+    usage: '.sticker [--1] [--rmbg] [--s2x] [--fit] [--max 6] [--lq 80] [--batch] [--sound] Teks Atas | Teks Bawah',
     example: '.sticker (reply gambar/video) | .sticker Teks Atas | Teks Bawah',
     cooldown: 5,
     permissions: ['user'],
@@ -106,7 +106,8 @@ export default {
             let removeBg = false
             let lqPercent = 0
             let speedMultiplier = 1.0
-            let maxDuration = 30 // Normal default: batas 30 detik
+            let maxDuration = 6 // Mobile-compatible default: max 6 detik agar dapat di-play di WA Mobile
+            let autoFit = false
 
             // Deteksi global flag --1 di mana saja dan bersihkan dari teks utama
             if (fullText.includes('--1')) {
@@ -120,6 +121,12 @@ export default {
                 fullText = fullText.replace(/--rmbg/g, '').trim()
             }
 
+            // Deteksi flag auto-fit --fit / --autofit agar video panjang otomatis disesuaikan kecepatannya ke batas 6s
+            if (fullText.includes('--fit') || fullText.includes('--autofit')) {
+                autoFit = true
+                fullText = fullText.replace(/--(?:auto)?fit/gi, '').trim()
+            }
+
             // Deteksi speed up flag --s<multiplier>x atau --s<multiplier> (misal --s2x, --s1.5x, --s0.5x, --s3x)
             const speedMatch = fullText.match(/--s(\d+(?:\.\d+)?)(?:x)?/i)
             if (speedMatch) {
@@ -127,13 +134,13 @@ export default {
                 fullText = fullText.replace(/--s\d+(?:\.\d+)?(?:x)?/gi, '').trim()
             }
 
-            // Deteksi flag durasi maksimal --max [detik] (default --max adalah 60s / 1 menit)
+            // Deteksi flag durasi maksimal --max [detik] (WhatsApp Mobile animated sticker engine membatasi max 6 detik)
             const maxMatch = fullText.match(/--max(?:\s*(\d{1,3}))?/i)
             if (maxMatch) {
                 if (maxMatch[1]) {
-                    maxDuration = Math.min(90, Math.max(5, parseInt(maxMatch[1], 10)))
+                    maxDuration = Math.min(6, Math.max(1, parseInt(maxMatch[1], 10)))
                 } else {
-                    maxDuration = 60
+                    maxDuration = 6
                 }
                 fullText = fullText.replace(/--max(?:\s*\d{0,3})?/gi, '').trim()
             }
@@ -190,6 +197,7 @@ export default {
                     lqPercent,
                     speedMultiplier,
                     maxDuration,
+                    autoFit,
                     forceBatch
                 })
                 if (isBatchHandled) {
@@ -247,11 +255,11 @@ export default {
 
             let stickerBuffer
             if (isAnimated) {
-                logger.info(`⏳ Menjalankan rendering ANIMASI (noCrop: ${noCrop}, removeBg: ${removeBg}, lq: ${lqPercent}%, speed: ${speedMultiplier}x, duration: ${maxDuration}s)`)
+                logger.info(`⏳ Menjalankan rendering ANIMASI (noCrop: ${noCrop}, removeBg: ${removeBg}, lq: ${lqPercent}%, speed: ${speedMultiplier}x, duration: ${maxDuration}s, fit: ${autoFit})`)
                 if (removeBg) {
                     await reply('🔥 *Siksa CPU Dimulai:* Memecah frame & memproses batch rmbg hulu animasi. Tunggu sebentar ya, cuy...')
                 }
-                stickerBuffer = await mediaService.toAnimatedMemeSticker(buffer, topText, bottomText, noCrop, removeBg, lqPercent, speedMultiplier, maxDuration)
+                stickerBuffer = await mediaService.toAnimatedMemeSticker(buffer, topText, bottomText, noCrop, removeBg, lqPercent, speedMultiplier, maxDuration, autoFit)
             } else {
                 logger.info(`⏳ Menjalankan rendering STATIS (noCrop: ${noCrop}, removeBg: ${removeBg}, lq: ${lqPercent}%)`)
                 stickerBuffer = await mediaService.toMemeSticker(buffer, topText, bottomText, noCrop, removeBg, lqPercent)
